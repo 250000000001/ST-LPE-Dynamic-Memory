@@ -1,0 +1,12 @@
+{
+    "display_name": "LPE Dynamic Memory",
+    "loading_order": 97,
+    "requires": [],
+    "optional": ["lapis_philosophorum_engine"],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "local",
+    "version": "1.0.0",
+    "auto_update": false,
+    "homePage": "https://github.com/250000000001/ST-LPE-Dynamic-Memory"
+}
