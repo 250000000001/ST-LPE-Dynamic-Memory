@@ -268,26 +268,34 @@ export class DynamicMemoryController {
         return { rolledBack: result.rolledBack, turn: this.state.lastTurn, counts: this.getCounts() };
     }
 
-    evaluate({ messages = [], userInput = '', lpeState = null, turn = null } = {}) {
-        if (!this.settings.enabled) return { selected: [], block: '', disabled: true };
+    evaluate({ messages = [], userInput = '', lpeState = null, turn = null, readOnly = false,
+        entries = this.state.entries, settings = this.settings } = {}) {
+        const selectionSettings = readOnly ? sanitizeSettings(settings) : this.settings;
+        if (!selectionSettings.enabled) return { selected: [], block: '', disabled: true };
         const currentTurn = turn === null ? this.currentTurn() : Math.max(0, Math.round(Number(turn) || 0));
         const text = buildMatchText({
             messages,
             userInput,
-            scanRecentMessages: this.settings.scanRecentMessages,
+            scanRecentMessages: selectionSettings.scanRecentMessages,
         });
         const userName = this.userName();
         const contextTerms = collectContextTerms(lpeState ?? this.lpeState(), { userName });
-        const selected = selectEntries(this.state.entries, {
+        const selected = selectEntries(readOnly ? entries : this.state.entries, {
             text,
             contextTerms,
             userName,
             currentTurn,
         });
         const { included, block: fittedBlock } = fitSelectedToBudget(selected, {
-            maxEntries: this.settings.maxEntries,
-            maxChars: this.settings.maxChars,
+            maxEntries: selectionSettings.maxEntries,
+            maxChars: selectionSettings.maxChars,
         });
+        if (readOnly) return {
+            selected: selected.map(item => ({ ...item.entry })),
+            included: included.map(item => ({ ...(item.entry || item) })),
+            block: selectionSettings.injectionEnabled ? fittedBlock : '',
+            currentTurn,
+        };
         const includedIds = new Set(included.map((item) => (item.entry || item).id));
         const byId = new Map(this.state.entries.map((entry) => [entry.id, entry]));
         for (const item of selected) {

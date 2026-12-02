@@ -8,6 +8,7 @@
  */
 
 import { DynamicMemoryController } from './src/controller.js';
+import { createDynamicMemoryV2Bridge } from './src/v2Adapter.js';
 import { isPlayerPersonaName } from './src/entries.js';
 import { sanitizeSettings } from './src/settings.js';
 import { branchKeyFor, messageKey } from './src/store.js';
@@ -22,7 +23,7 @@ const INJECTION_POSITION_IN_CHAT = 1;
 const INJECTION_ROLE_SYSTEM = 0;
 
 let controller = null;
-let syncTimers = [];
+const syncTimers = new Set();
 let injectedBlock = '';
 
 function getContextSafe() {
@@ -244,6 +245,7 @@ function latestMessageKey() {
 
 function scheduleSync(delayMs = 1200) {
     const handle = setTimeout(() => {
+        syncTimers.delete(handle);
         if (!controller) return;
         const res = controller.syncTurn({
             turn: controller.currentTurn(),
@@ -251,8 +253,7 @@ function scheduleSync(delayMs = 1200) {
         });
         if (res.advanced) renderPanel();
     }, delayMs);
-    syncTimers.push(handle);
-    if (syncTimers.length > 12) syncTimers = syncTimers.slice(-12);
+    syncTimers.add(handle);
 }
 
 function onChatChanged() {
@@ -306,6 +307,7 @@ function injectPrompt(data, block) {
 }
 
 function evaluatePrompt(data) {
+    if (data?.__lpeV2Composed) return '';
     if (!controller) return '';
     const messages = readPromptMessages(data);
     const key = latestMessageKey();
@@ -342,13 +344,30 @@ if (globalThis.jQuery) {
             console.error(`${LOG_PREFIX} SillyTavern eventSource unavailable.`);
             return;
         }
+        globalThis.__lpeDmDispose?.();
         controller = createController();
         controller.loadState(readMeta(), { branchKey: getBranchKey(), currentTurn: controller.currentTurn() });
         controller.primeCursor();
         injectSettingsUI();
 
+        let v2Bridge;
+        const v2Api = globalThis.__lpeV2Api;
+        if (v2Api?.version === 2) {
+            try {
+                // Keep the legacy UI and prompt driver on their own controller.
+                const v2Controller = new DynamicMemoryController({ settings: readSettings(), getUserName });
+                v2Bridge = createDynamicMemoryV2Bridge({ v2Api, controller: v2Controller, getSettings: readSettings,
+                    resolveIdentity() {
+                        const chat = getContextSafe().chat;
+                        if (Array.isArray(chat) && chat.length) return v2Api.bindMessage?.(chat.length - 1);
+                    },
+                });
+            } catch (error) { console.warn(`${LOG_PREFIX} v2 initialization failed:`, error.message); }
+        }
+
         window.__lpeDmApi = {
             version: 1,
+            ...(v2Bridge ? { v2: v2Bridge, buildPromptContribution: options => v2Bridge.composeContribution(options) } : {}),
             getSettings: () => controller?.getSettings() || null,
             getEntries: () => controller?.getEntries() || [],
             getCounts: () => controller?.getCounts() || null,
@@ -365,30 +384,52 @@ if (globalThis.jQuery) {
             },
         };
 
-        eventSource.on(event_types.MESSAGE_RECEIVED, () => scheduleSync(1200));
-        eventSource.on(event_types.GENERATION_ENDED, () => scheduleSync(1600));
-        eventSource.on(event_types.CHAT_COMPLETION_PROMPT_READY, (data) => evaluatePrompt(data));
-
-        if (event_types.CHAT_CHANGED) eventSource.on(event_types.CHAT_CHANGED, onChatChanged);
-        if (event_types.CHAT_DELETED) eventSource.on(event_types.CHAT_DELETED, onChatChanged);
-        if (event_types.MESSAGE_SWIPED) eventSource.on(event_types.MESSAGE_SWIPED, (id) => onMessageMutation(id, 'swipe'));
-        if (event_types.MESSAGE_SWIPE_DELETED) eventSource.on(event_types.MESSAGE_SWIPE_DELETED, (data) => onMessageMutation(data?.mesId ?? data?.messageId, 'swipe delete'));
-        if (event_types.MESSAGE_DELETED) eventSource.on(event_types.MESSAGE_DELETED, (id) => onMessageMutation(id, 'delete'));
-        if (event_types.MESSAGE_EDITED) eventSource.on(event_types.MESSAGE_EDITED, (id) => onMessageMutation(id, 'edit'));
-        if (event_types.APP_READY) {
-            eventSource.on(event_types.APP_READY, () => {
-                injectSettingsUI();
-                scheduleSync(900);
-            });
+        const listeners = [];
+        function on(name, handler) {
+            if (!name) return;
+            eventSource.on(name, handler);
+            listeners.push([name, handler]);
         }
 
-        if (!globalThis.__lpeDmInterval) {
-            globalThis.__lpeDmInterval = setInterval(() => {
-                if (!controller) return;
-                const turn = controller.currentTurn();
-                if (turn > Number(controller.getState().lastTurn || 0)) scheduleSync(0);
-            }, 5000);
-        }
+        on(event_types.MESSAGE_RECEIVED, () => scheduleSync(1200));
+        on(event_types.GENERATION_ENDED, () => scheduleSync(1600));
+        // Core v2 callers compose explicitly through buildPromptContribution.
+        // The SillyTavern v1 driver still uses its prompt-ready event.
+        on(event_types.CHAT_COMPLETION_PROMPT_READY, data => evaluatePrompt(data));
+        on(event_types.CHAT_CHANGED, onChatChanged);
+        on(event_types.CHAT_DELETED, onChatChanged);
+        on(event_types.MESSAGE_SWIPED, id => onMessageMutation(id, 'swipe'));
+        on(event_types.MESSAGE_SWIPE_DELETED, data => onMessageMutation(data?.mesId ?? data?.messageId, 'swipe delete'));
+        on(event_types.MESSAGE_DELETED, id => onMessageMutation(id, 'delete'));
+        on(event_types.MESSAGE_EDITED, id => onMessageMutation(id, 'edit'));
+        on(event_types.APP_READY, () => {
+            injectSettingsUI();
+            scheduleSync(900);
+        });
+
+        const interval = globalThis.__lpeDmInterval ?? setInterval(() => {
+            if (!controller) return;
+            const turn = controller.currentTurn();
+            if (turn > Number(controller.getState().lastTurn || 0)) scheduleSync(0);
+        }, 5000);
+        globalThis.__lpeDmInterval = interval;
+
+        globalThis.__lpeDmDispose = () => {
+            v2Bridge?.dispose();
+            for (const [name, handler] of listeners.splice(0)) {
+                (eventSource.removeListener ?? eventSource.off)?.call(eventSource, name, handler);
+            }
+            for (const timer of syncTimers) clearTimeout(timer);
+            syncTimers.clear();
+            clearInterval(interval);
+            if (globalThis.__lpeDmInterval === interval) delete globalThis.__lpeDmInterval;
+            if (injectedBlock) injectPrompt(null, '');
+            injectedBlock = '';
+            controller = null;
+            globalThis.jQuery?.('#lpe_dm_settings')?.remove?.();
+            delete window.__lpeDmApi;
+            delete globalThis.__lpeDmDispose;
+        };
     });
 }
 
