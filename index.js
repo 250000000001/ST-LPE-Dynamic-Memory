@@ -25,6 +25,7 @@ const INJECTION_ROLE_SYSTEM = 0;
 let controller = null;
 const syncTimers = new Set();
 let injectedBlock = '';
+let ccRegistered = false;
 
 function getContextSafe() {
     try {
@@ -124,54 +125,148 @@ function currentEntries() {
     return controller?.getEntries() || [];
 }
 
+function shortcutHtml({ settings = {}, counts = { total: 0, dormant: 0 }, currentTurn = 0 } = {}) {
+    const statusText = settings.enabled === false ? ' · Paused' : '';
+    return `
+        <div id="lpe_dm_cc_shortcut" class="lpe-dm-shortcut lpe-cc-shortcut-row">
+            <div class="lpe-cc-shortcut-meta">
+                <span class="lpe-dm-star" aria-hidden="true">✦</span>
+                <div class="lpe-dm-titles">
+                    <div class="lpe-dm-title">Dynamic Memory</div>
+                    <div id="lpe_dm_shortcut_count" class="lpe-dm-sub lpe-dm-nums">${counts.total} entries · ${counts.dormant} dormant · turn ${currentTurn}${statusText}</div>
+                </div>
+            </div>
+            <button type="button" id="lpe_dm_open_cc_btn" class="menu_button">Open</button>
+        </div>
+    `;
+}
+
+function attachControlCenter() {
+    const api = globalThis.__lpeApi;
+    if (typeof api?.registerControlCenterTab !== 'function') return false;
+    if (!ccRegistered) {
+        const registered = api.registerControlCenterTab({
+            id: 'dynamic-memory',
+            label: 'Dynamic Memory',
+            title: 'Dynamic Memory',
+            sub: 'Slow-moving fading lore, salience decay, pinned facts, and contextual resurfacing.',
+            icon: 'fa-brain',
+            railTab: 'narrative',
+            railLabel: 'Memory',
+            order: 40,
+            render: ({ container }) => {
+                const $ = globalThis.jQuery;
+                if (!$ || !container) return null;
+                const $host = $(container);
+                $host.html(settingsHtml({
+                    settings: controller?.getSettings?.() || readSettings(),
+                    entries: currentEntries(),
+                    currentTurn: controller?.currentTurn() || 0,
+                    userName: getUserName(),
+                }));
+                bindPanel($host);
+                renderPanel($host);
+                return () => {
+                    try {
+                        $host.off('.lpeDm').empty();
+                    } catch { /* ignore */ }
+                };
+            },
+        });
+        if (!registered) return false;
+        ccRegistered = true;
+    }
+    if (globalThis.jQuery) {
+        const $ = globalThis.jQuery;
+        const $legacy = $('#extensions_settings2 #lpe_dm_settings, #extensions_settings #lpe_dm_settings');
+        if ($legacy.length) {
+            $legacy.remove();
+            injectSettingsUI();
+        }
+    }
+    return true;
+}
+
 function injectSettingsUI() {
     if (!globalThis.jQuery) return;
     const $ = globalThis.jQuery;
-    if ($('#lpe_dm_settings').length) {
-        renderPanel();
-        return;
-    }
     const $container = $('#extensions_settings2').length
         ? $('#extensions_settings2')
         : $('#extensions_settings');
     if (!$container.length) return;
+
+    if (attachControlCenter()) {
+        $('#extensions_settings2 #lpe_dm_settings, #extensions_settings #lpe_dm_settings').remove();
+        if (!$('#lpe_dm_cc_shortcut').length) {
+            const entries = currentEntries();
+            $container.append(shortcutHtml({
+                settings: controller?.getSettings?.() || readSettings(),
+                counts: entryCounts(entries),
+                currentTurn: controller?.currentTurn() || 0,
+            }));
+            $('#lpe_dm_open_cc_btn').off('click.lpeDm').on('click.lpeDm', () => {
+                globalThis.__lpeApi?.openControlCenter?.('dynamic-memory');
+            });
+        }
+        renderPanel();
+        return;
+    }
+
+    $('#lpe_dm_cc_shortcut').remove();
+    if ($('#lpe_dm_settings').length) {
+        renderPanel();
+        return;
+    }
     $container.append(settingsHtml({
         settings: readSettings(),
         entries: currentEntries(),
         currentTurn: controller?.currentTurn() || 0,
         userName: getUserName(),
     }));
-    bindPanel();
+    bindPanel($('#lpe_dm_settings'));
     renderPanel();
 }
 
-function bindPanel() {
-    const $ = globalThis.jQuery;
-    const $root = $('#lpe_dm_settings');
-    if (!$root.length) return;
+function resolveDmRoot($, $scope) {
+    const $target = $scope?.length ? $scope : $('#lpe_dm_settings');
+    if (!$target || !$target.length) return null;
+    if (typeof $target.is === 'function' && $target.is('#lpe_dm_settings')) return $target;
+    if (typeof $target.find === 'function') {
+        const $found = $target.find('#lpe_dm_settings');
+        return $found?.length ? $found : null;
+    }
+    return $target;
+}
 
-    $root.on('change', '#lpe_dm_enabled, #lpe_dm_injection, #lpe_dm_decay_rate, #lpe_dm_max_entries, #lpe_dm_max_chars, #lpe_dm_depth', () => {
+function bindPanel($scope = null) {
+    const $ = globalThis.jQuery;
+    if (!$) return;
+    const $root = resolveDmRoot($, $scope);
+    if (!$root) return;
+
+    $root.off('.lpeDm');
+    $root.on('change.lpeDm', '#lpe_dm_enabled, #lpe_dm_injection, #lpe_dm_decay_rate, #lpe_dm_max_entries, #lpe_dm_max_chars, #lpe_dm_depth', () => {
         if (!controller) return;
         controller.updateSettings({
-            enabled: $('#lpe_dm_enabled').prop('checked'),
-            injectionEnabled: $('#lpe_dm_injection').prop('checked'),
-            decayRate: Number($('#lpe_dm_decay_rate').val()),
-            maxEntries: Number($('#lpe_dm_max_entries').val()),
-            maxChars: Number($('#lpe_dm_max_chars').val()),
-            injectionDepth: Number($('#lpe_dm_depth').val()),
+            enabled: $root.find('#lpe_dm_enabled').prop('checked'),
+            injectionEnabled: $root.find('#lpe_dm_injection').prop('checked'),
+            decayRate: Number($root.find('#lpe_dm_decay_rate').val()),
+            maxEntries: Number($root.find('#lpe_dm_max_entries').val()),
+            maxChars: Number($root.find('#lpe_dm_max_chars').val()),
+            injectionDepth: Number($root.find('#lpe_dm_depth').val()),
         });
-        renderPanel();
+        renderPanel($root);
     });
 
-    $root.on('click', '#lpe_dm_add_btn', () => addFromForm());
-    $root.on('keydown', '#lpe_dm_add_title, #lpe_dm_add_keywords, #lpe_dm_add_tags', (event) => {
+    $root.on('click.lpeDm', '#lpe_dm_add_btn', () => addFromForm($root));
+    $root.on('keydown.lpeDm', '#lpe_dm_add_title, #lpe_dm_add_keywords, #lpe_dm_add_tags', (event) => {
         if (event.key === 'Enter') {
             event.preventDefault();
-            addFromForm();
+            addFromForm($root);
         }
     });
 
-    $root.on('click', '[data-dm-action]', function onAction() {
+    $root.on('click.lpeDm', '[data-dm-action]', function onAction() {
         if (!controller) return;
         const action = String($(this).data('dm-action') || '');
         const id = String($(this).data('dm-id') || '');
@@ -181,15 +276,16 @@ function bindPanel() {
         else if (action === 'archive') controller.archiveEntryById(id);
         else if (action === 'restore') controller.restoreEntryById(id);
         else if (action === 'delete') controller.removeEntryById(id);
-        renderPanel();
+        renderPanel($root);
     });
 }
 
-function addFromForm() {
+function addFromForm($scope = null) {
     const $ = globalThis.jQuery;
-    if (!controller) return;
-    const title = String($('#lpe_dm_add_title').val() || '').trim();
-    const summary = String($('#lpe_dm_add_summary').val() || '').trim();
+    if (!controller || !$) return;
+    const $root = $scope?.length ? $scope : $('#lpe_dm_settings');
+    const title = String($root.find('#lpe_dm_add_title').val() || '').trim();
+    const summary = String($root.find('#lpe_dm_add_summary').val() || '').trim();
     if (!title || !summary) {
         toast('warning', 'Enter both a lore title and summary.');
         return;
@@ -201,37 +297,43 @@ function addFromForm() {
     const result = controller.addEntry({
         title,
         summary,
-        keywords: String($('#lpe_dm_add_keywords').val() || ''),
-        tags: String($('#lpe_dm_add_tags').val() || ''),
-        category: String($('#lpe_dm_add_category').val() || 'lore'),
+        keywords: String($root.find('#lpe_dm_add_keywords').val() || ''),
+        tags: String($root.find('#lpe_dm_add_tags').val() || ''),
+        category: String($root.find('#lpe_dm_add_category').val() || 'lore'),
     });
     if (result.ok) {
-        $('#lpe_dm_add_title').val('');
-        $('#lpe_dm_add_summary').val('');
-        $('#lpe_dm_add_keywords').val('');
-        $('#lpe_dm_add_tags').val('');
+        $root.find('#lpe_dm_add_title').val('');
+        $root.find('#lpe_dm_add_summary').val('');
+        $root.find('#lpe_dm_add_keywords').val('');
+        $root.find('#lpe_dm_add_tags').val('');
     }
-    renderPanel();
+    renderPanel($root);
 }
 
-function renderPanel() {
+function renderPanel($scope = null) {
     if (!controller) return;
     const $ = globalThis.jQuery;
-    const $root = $('#lpe_dm_settings');
-    if (!$root.length) return;
+    if (!$) return;
     const settings = controller.getSettings();
     const entries = currentEntries();
     const counts = entryCounts(entries);
     const turn = controller.currentTurn();
-    $('#lpe_dm_count').text(`${counts.total} entries · ${counts.dormant} dormant`);
+    const $shortcutCount = $('#lpe_dm_shortcut_count');
+    if ($shortcutCount?.length) {
+        const statusText = settings.enabled === false ? ' · Paused' : '';
+        $shortcutCount.text(`${counts.total} entries · ${counts.dormant} dormant · turn ${turn}${statusText}`);
+    }
+    const $root = resolveDmRoot($, $scope);
+    if (!$root) return;
+    $root.find('#lpe_dm_count').text(`${counts.total} entries · ${counts.dormant} dormant`);
     $root.find('.lpe-dm-sub').text(`Fading background lore · turn ${turn}`);
-    $('#lpe_dm_enabled').prop('checked', settings.enabled);
-    $('#lpe_dm_injection').prop('checked', settings.injectionEnabled);
-    $('#lpe_dm_decay_rate').val(String(settings.decayRate));
-    $('#lpe_dm_max_entries').val(String(settings.maxEntries));
-    $('#lpe_dm_max_chars').val(String(settings.maxChars));
-    $('#lpe_dm_depth').val(String(settings.injectionDepth));
-    $('#lpe_dm_list').html(renderEntryRows(entries, {
+    $root.find('#lpe_dm_enabled').prop('checked', settings.enabled);
+    $root.find('#lpe_dm_injection').prop('checked', settings.injectionEnabled);
+    $root.find('#lpe_dm_decay_rate').val(String(settings.decayRate));
+    $root.find('#lpe_dm_max_entries').val(String(settings.maxEntries));
+    $root.find('#lpe_dm_max_chars').val(String(settings.maxChars));
+    $root.find('#lpe_dm_depth').val(String(settings.injectionDepth));
+    $root.find('#lpe_dm_list').html(renderEntryRows(entries, {
         currentTurn: turn,
         userName: getUserName(),
     }));
@@ -406,6 +508,8 @@ if (globalThis.jQuery) {
             injectSettingsUI();
             scheduleSync(900);
         });
+        attachControlCenter();
+        globalThis.addEventListener?.('lpe:control-center-ready', attachControlCenter);
 
         const interval = globalThis.__lpeDmInterval ?? setInterval(() => {
             if (!controller) return;
@@ -415,6 +519,11 @@ if (globalThis.jQuery) {
         globalThis.__lpeDmInterval = interval;
 
         globalThis.__lpeDmDispose = () => {
+            globalThis.removeEventListener?.('lpe:control-center-ready', attachControlCenter);
+            if (ccRegistered) {
+                try { globalThis.__lpeApi?.unregisterControlCenterTab?.('dynamic-memory'); } catch { /* ignore */ }
+                ccRegistered = false;
+            }
             v2Bridge?.dispose();
             for (const [name, handler] of listeners.splice(0)) {
                 (eventSource.removeListener ?? eventSource.off)?.call(eventSource, name, handler);
@@ -426,6 +535,7 @@ if (globalThis.jQuery) {
             if (injectedBlock) injectPrompt(null, '');
             injectedBlock = '';
             controller = null;
+            globalThis.jQuery?.('#lpe_dm_cc_shortcut')?.remove?.();
             globalThis.jQuery?.('#lpe_dm_settings')?.remove?.();
             delete window.__lpeDmApi;
             delete globalThis.__lpeDmDispose;
@@ -438,6 +548,8 @@ export {
     getBranchKey,
     getFallbackTurn,
     injectSettingsUI,
+    attachControlCenter,
+    shortcutHtml,
     renderPanel,
     settingsHtml,
     renderEntryRows,

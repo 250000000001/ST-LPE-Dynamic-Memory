@@ -339,3 +339,55 @@
         transform: none;
     }
 }
+
+.lpe-dm-shortcut {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 6px 0;
+    padding: 8px 11px;
+    border: 1px solid var(--lpe-hairline, rgba(212, 175, 95, 0.24));
+    border-radius: 10px;
+    background: linear-gradient(180deg, rgba(25, 21, 37, 0.9), rgba(13, 11, 20, 0.96));
+    color: var(--lpe-text, #efe7d6);
+}
+
+.lpe-dm-shortcut .lpe-cc-shortcut-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.lpe-dm-shortcut .lpe-dm-star {
+    color: var(--lpe-accent-1, #d4af5f);
+    font-size: 0.95rem;
+    flex-shrink: 0;
+}
+
+.lpe-dm-shortcut .lpe-dm-title {
+    font-size: 0.84rem;
+    font-weight: 700;
+}
+
+.lpe-dm-shortcut .lpe-dm-sub {
+    font-size: 0.7rem;
+    color: var(--lpe-text-muted, rgba(239, 231, 214, 0.66));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.lpe-dm-shortcut #lpe_dm_open_cc_btn {
+    width: auto !important;
+    min-width: 66px;
+    padding: 4px 12px;
+    margin: 0;
+    flex-shrink: 0;
+}
+
+.lpe-cc-companion-shell > #lpe_dm_settings {
+    margin: 0;
+}

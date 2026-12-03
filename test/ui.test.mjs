@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createEntry, pinEntry } from '../src/entries.js';
 import { DEFAULT_SETTINGS, sanitizeSettings } from '../src/settings.js';
 import { entryCounts, renderEntryRows, settingsHtml, escapeHtml } from '../src/ui.js';
+import { attachControlCenter, shortcutHtml } from '../index.js';
 
 let counter = 0;
 const idFactory = () => `dm_${++counter}`;
@@ -66,4 +67,30 @@ test('escapeHtml and archived action rendering are safe', () => {
     const rows = renderEntryRows([archived], { currentTurn: 1, userName: '' });
     assert.match(rows, /data-dm-action="restore"/);
     assert.doesNotMatch(rows, /data-dm-action="archive"/);
+});
+
+test('Control Center registration and slim shortcut output integrate cleanly', () => {
+    const html = shortcutHtml({ settings: { enabled: true }, counts: { total: 4, dormant: 1 }, currentTurn: 7 });
+    assert.match(html, /id="lpe_dm_cc_shortcut"/);
+    assert.match(html, /id="lpe_dm_open_cc_btn"/);
+    assert.match(html, /4 entries · 1 dormant · turn 7/);
+
+    const registeredTabs = [];
+    const prevApi = globalThis.__lpeApi;
+    globalThis.__lpeApi = {
+        registerControlCenterTab: (spec) => {
+            registeredTabs.push(spec);
+            return true;
+        },
+    };
+    try {
+        assert.equal(attachControlCenter(), true);
+        assert.equal(registeredTabs.length, 1);
+        assert.equal(registeredTabs[0].id, 'dynamic-memory');
+        assert.equal(registeredTabs[0].railTab, 'narrative');
+        assert.equal(registeredTabs[0].railLabel, 'Memory');
+    } finally {
+        if (prevApi === undefined) delete globalThis.__lpeApi;
+        else globalThis.__lpeApi = prevApi;
+    }
 });
