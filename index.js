@@ -12,7 +12,7 @@ import { createDynamicMemoryV2Bridge } from './src/v2Adapter.js';
 import { isPlayerPersonaName } from './src/entries.js';
 import { sanitizeSettings } from './src/settings.js';
 import { branchKeyFor, messageKey } from './src/store.js';
-import { entryCounts, renderEntryRows, settingsHtml, escapeHtml } from './src/ui.js';
+import { entryCounts, renderEntryRows, renderOverlay, settingsHtml, escapeHtml } from './src/ui.js';
 
 const MODULE_NAME = 'lpe_dynamic_memory';
 const META_KEY = 'lpe_dynamic_memory';
@@ -107,8 +107,21 @@ function toast(type, message) {
     try { fn?.(message, DISPLAY_TITLE); } catch { /* ignore */ }
 }
 
+/** Best-effort read of MemoryBooks summaries so overlay/injection avoid repeating them. */
+export function getMemoryBookSummaries() {
+    try {
+        const api = globalThis.__stmbApi || globalThis.STMemoryBooks;
+        const fromApi = api?.getSummaries?.() ?? api?.getMemories?.();
+        if (Array.isArray(fromApi)) return fromApi;
+        const meta = getContextSafe().chatMetadata?.STMemoryBooks;
+        const list = meta?.summaries ?? meta?.memories;
+        return Array.isArray(list) ? list : [];
+    } catch { return []; }
+}
+
 export function createController() {
     return new DynamicMemoryController({
+        getMemoryBookSummaries,
         settings: readSettings(),
         state: readMeta(),
         branchKey: getBranchKey(),
@@ -266,6 +279,17 @@ function bindPanel($scope = null) {
         }
     });
 
+    $root.on('click.lpeDm', '[data-dm-overlay]', function onOverlay() {
+        if (!controller) return;
+        const action = String($(this).data('dm-overlay') || '');
+        const id = String($(this).data('dm-id') || '');
+        if (action === 'accept') controller.acceptProposal(id);
+        else if (action === 'reject') controller.rejectProposal(id);
+        else if (action === 'undo') controller.undoLastOverlay();
+        else if (action === 'migrate') controller.migrateLegacyEntries();
+        renderPanel($root);
+    });
+
     $root.on('click.lpeDm', '[data-dm-action]', function onAction() {
         if (!controller) return;
         const action = String($(this).data('dm-action') || '');
@@ -333,6 +357,7 @@ function renderPanel($scope = null) {
     $root.find('#lpe_dm_max_entries').val(String(settings.maxEntries));
     $root.find('#lpe_dm_max_chars').val(String(settings.maxChars));
     $root.find('#lpe_dm_depth').val(String(settings.injectionDepth));
+    $root.find('#lpe_dm_overlay').html(renderOverlay(controller.getOverlay()));
     $root.find('#lpe_dm_list').html(renderEntryRows(entries, {
         currentTurn: turn,
         userName: getUserName(),
@@ -473,6 +498,12 @@ if (globalThis.jQuery) {
             getSettings: () => controller?.getSettings() || null,
             getEntries: () => controller?.getEntries() || [],
             getCounts: () => controller?.getCounts() || null,
+            getOverlay: () => controller?.getOverlay() || null,
+            proposeChange: (draft) => {
+                const result = controller?.proposeChange(draft) || { ok: false };
+                renderPanel();
+                return result;
+            },
             addEntry: (draft) => {
                 const result = controller?.addEntry(draft) || { ok: false };
                 renderPanel();

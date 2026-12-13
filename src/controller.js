@@ -15,6 +15,11 @@ import {
     updateEntry,
 } from './entries.js';
 import { buildMatchText, collectContextTerms } from './matcher.js';
+import {
+    buildProposal,
+    isDuplicateOfMemoryBook,
+    normalizeSourceTurns,
+} from './overlay.js';
 import { advanceEntries, markUsed, reactivateEntry } from './salience.js';
 import { fitSelectedToBudget, selectEntries } from './selector.js';
 import { sanitizeSettings } from './settings.js';
@@ -38,7 +43,9 @@ export class DynamicMemoryController {
         saveState = null,
         notify = null,
         idFactory = null,
+        getMemoryBookSummaries = () => [],
     } = {}) {
+        this.getMemoryBookSummaries = getMemoryBookSummaries;
         this.settings = sanitizeSettings(settings);
         this.branchKey = String(branchKey || '');
         this.getLpeState = getLpeState;
@@ -225,6 +232,145 @@ export class DynamicMemoryController {
         return { ok: true, entry: this.state.entries[index] };
     }
 
+    memorySummaries() {
+        try {
+            const list = this.getMemoryBookSummaries?.();
+            return Array.isArray(list) ? list : [];
+        } catch { return []; }
+    }
+
+    getOverlay() {
+        const overlay = this.state.overlay || { proposals: [], undo: [], migratedAt: null };
+        return {
+            proposals: overlay.proposals.map((p) => ({ ...p })),
+            pending: overlay.proposals.filter((p) => p.status === 'pending').length,
+            undoDepth: overlay.undo.length,
+            migratedAt: overlay.migratedAt,
+        };
+    }
+
+    /** Queue a proposed change; duplicates of MemoryBooks/entries are skipped. */
+    proposeChange(draft = {}) {
+        const sourceTurns = normalizeSourceTurns(draft.sourceTurns ?? draft.sourceTurn ?? this.currentTurn());
+        const built = buildProposal({ ...draft, sourceTurns }, {
+            overlay: this.state.overlay,
+            entries: this.state.entries,
+            memorySummaries: this.memorySummaries(),
+            idFactory: this.idFactory,
+        });
+        if (!built.proposal) return { ok: false, skipped: true, reason: built.reason, duplicateOf: built.duplicateOf };
+        if (built.proposal.op !== 'add'
+            && !this.state.entries.some((e) => e.id === built.proposal.targetId)) {
+            return { ok: false, reason: 'target-not-found' };
+        }
+        this.state.overlay.proposals.push(built.proposal);
+        this.state.overlay.proposals = this.state.overlay.proposals.slice(-100);
+        this.persist();
+        return { ok: true, proposal: { ...built.proposal } };
+    }
+
+    acceptProposal(id) {
+        const overlay = this.state.overlay;
+        const proposal = overlay.proposals.find((p) => p.id === id);
+        if (!proposal || proposal.status !== 'pending') return { ok: false, error: 'not-pending' };
+        const now = new Date().toISOString();
+        let entryId = proposal.targetId;
+        let before = null;
+        if (proposal.op === 'add') {
+            if (isDuplicateOfMemoryBook(proposal.summary, this.memorySummaries())) {
+                proposal.status = 'rejected';
+                proposal.resolvedAt = now;
+                this.persist();
+                return { ok: false, error: 'memorybooks-duplicate' };
+            }
+            const entry = createEntry({
+                ...proposal,
+                id: undefined,
+                source: 'overlay',
+                proposalId: proposal.id,
+            }, {
+                currentTurn: this.currentTurn(),
+                branchKey: this.branchKey,
+                idFactory: this.idFactory,
+                defaultDecayRate: this.settings.decayRate,
+                activeThreshold: this.settings.activeThreshold,
+                dormantThreshold: this.settings.dormantThreshold,
+                archiveThreshold: this.settings.archiveThreshold,
+            });
+            this.state.entries.push(entry);
+            entryId = entry.id;
+            this.trimEntries();
+        } else {
+            const index = this.state.entries.findIndex((e) => e.id === proposal.targetId);
+            if (index < 0) return { ok: false, error: 'target-not-found' };
+            before = { ...this.state.entries[index] };
+            const patch = proposal.op === 'disable'
+                ? null
+                : {
+                    ...(proposal.title ? { title: proposal.title } : {}),
+                    ...(proposal.summary ? { summary: proposal.summary } : {}),
+                    ...(proposal.keywords.length ? { keywords: proposal.keywords } : {}),
+                };
+            this.state.entries[index] = patch
+                ? updateEntry(before, patch, { currentTurn: this.currentTurn(), settings: this.settings })
+                : archiveEntry(before);
+            this.state.entries[index].sourceTurns = normalizeSourceTurns([
+                ...(before.sourceTurns || []), ...proposal.sourceTurns,
+            ]);
+            this.state.entries[index].proposalId = proposal.id;
+        }
+        proposal.status = 'accepted';
+        proposal.resolvedAt = now;
+        overlay.undo.push({ proposalId: proposal.id, entryId, before, at: now });
+        overlay.undo = overlay.undo.slice(-50);
+        this.persist();
+        return { ok: true, entryId };
+    }
+
+    rejectProposal(id) {
+        const proposal = this.state.overlay.proposals.find((p) => p.id === id);
+        if (!proposal || proposal.status !== 'pending') return { ok: false, error: 'not-pending' };
+        proposal.status = 'rejected';
+        proposal.resolvedAt = new Date().toISOString();
+        this.persist();
+        return { ok: true };
+    }
+
+    /** Revert the most recent accepted change and reopen its proposal. */
+    undoLastOverlay() {
+        const overlay = this.state.overlay;
+        const step = overlay.undo.pop();
+        if (!step) return { ok: false, error: 'nothing-to-undo' };
+        if (step.before) {
+            const index = this.state.entries.findIndex((e) => e.id === step.entryId);
+            if (index >= 0) this.state.entries[index] = step.before;
+        } else {
+            this.state.entries = this.state.entries.filter((e) => e.id !== step.entryId);
+        }
+        const proposal = overlay.proposals.find((p) => p.id === step.proposalId);
+        if (proposal) { proposal.status = 'pending'; proposal.resolvedAt = null; }
+        this.persist();
+        return { ok: true, proposalId: step.proposalId };
+    }
+
+    /** One-shot v1 migration: adopt manual entries into the overlay with source turns. */
+    migrateLegacyEntries() {
+        let migrated = 0;
+        this.state.entries = this.state.entries.map((entry) => {
+            if (entry.source !== 'manual') return entry;
+            migrated += 1;
+            return {
+                ...entry,
+                source: 'overlay',
+                proposalId: entry.proposalId || `migrated_${entry.id}`,
+                sourceTurns: normalizeSourceTurns([entry.createdAtTurn]),
+            };
+        });
+        this.state.overlay.migratedAt = new Date().toISOString();
+        this.persist();
+        return { ok: true, migrated };
+    }
+
     captureCheckpoint(key, turn = this.currentTurn()) {
         this.state = captureStoreCheckpoint(this.state, {
             key,
@@ -280,7 +426,12 @@ export class DynamicMemoryController {
         });
         const userName = this.userName();
         const contextTerms = collectContextTerms(lpeState ?? this.lpeState(), { userName });
-        const selected = selectEntries(readOnly ? entries : this.state.entries, {
+        // MemoryBooks already injects its own summaries; don't repeat them.
+        const memorySummaries = this.memorySummaries();
+        const candidates = (readOnly ? entries : this.state.entries).filter((entry) => entry.pinned
+            || entry.state === 'pinned' || !memorySummaries.length
+            || !isDuplicateOfMemoryBook(entry.summary, memorySummaries));
+        const selected = selectEntries(candidates, {
             text,
             contextTerms,
             userName,

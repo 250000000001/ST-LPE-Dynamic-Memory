@@ -51,7 +51,7 @@ export function sanitizeText(value, maxLength = MAX_SUMMARY) {
         .slice(0, maxLength);
 }
 
-function normalizeTerms(raw, { lowercase = false } = {}) {
+export function normalizeTerms(raw, { lowercase = false } = {}) {
     const out = [];
     const seen = new Set();
     const push = (value) => {
@@ -128,9 +128,18 @@ export function createEntry(draft = {}, {
         missCount: 0,
         branchKey: String(branchKey || ''),
         createdAt: new Date().toISOString(),
-        source: 'manual',
+        source: draft.source === 'overlay' ? 'overlay' : 'manual',
+        ...overlayFields(draft),
     };
     return applyLifecycle(entry, { activeThreshold, dormantThreshold, archiveThreshold });
+}
+
+/** Provenance kept on overlay entries: proposal id and source turns. */
+function overlayFields(raw) {
+    if (raw?.source !== 'overlay') return {};
+    const turns = (Array.isArray(raw.sourceTurns) ? raw.sourceTurns : [])
+        .map((t) => Math.round(Number(t))).filter((t) => Number.isFinite(t) && t >= 0).slice(0, 12);
+    return { proposalId: sanitizeText(raw.proposalId, 120), sourceTurns: turns };
 }
 
 /** Normalize a persisted entry, returning null for unusable records. */
@@ -168,7 +177,8 @@ export function normalizeEntry(raw, {
         missCount: Math.max(0, Math.round(Number(raw.missCount) || 0)),
         branchKey: String(raw.branchKey || branchKey || ''),
         createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
-        source: raw.source === 'import' ? 'import' : 'manual',
+        source: ['import', 'overlay'].includes(raw.source) ? raw.source : 'manual',
+        ...overlayFields(raw),
     };
     if (entry.state === 'archived') return entry;
     return applyLifecycle(entry, { activeThreshold, dormantThreshold, archiveThreshold });

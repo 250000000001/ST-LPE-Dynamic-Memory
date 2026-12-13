@@ -3,8 +3,9 @@
  */
 
 import { normalizeEntry } from './entries.js';
+import { createEmptyOverlay, normalizeOverlay } from './overlay.js';
 
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 
 function clone(value) {
     if (value === null || value === undefined) return value;
@@ -37,6 +38,7 @@ export function createEmptyState({ branchKey = '', currentTurn = 0 } = {}) {
         branchKey: String(branchKey || ''),
         entries: [],
         checkpoints: [],
+        overlay: createEmptyOverlay(),
         lastTurn: Math.max(0, Math.round(Number(currentTurn) || 0)),
         updatedAt: new Date().toISOString(),
     };
@@ -92,6 +94,8 @@ export function normalizeState(raw, {
         branchKey: String(branchKey || savedBranch || ''),
         entries,
         checkpoints,
+        // v1 -> v2 migration: older packets carry no overlay; start it empty.
+        overlay: normalizeOverlay(raw.overlay, { idFactory }),
         lastTurn: Math.max(0, Math.round(Number(raw.lastTurn) || Number(currentTurn) || 0)),
         updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
     };
@@ -171,6 +175,7 @@ export function serializeState(state) {
         branchKey: state?.branchKey || '',
         entries: state?.entries || [],
         checkpoints: state?.checkpoints || [],
+        overlay: state?.overlay || createEmptyOverlay(),
         lastTurn: state?.lastTurn || 0,
         updatedAt: new Date().toISOString(),
     });

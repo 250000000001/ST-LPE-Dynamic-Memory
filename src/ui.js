@@ -76,7 +76,43 @@ export function renderEntryRows(entries = [], { currentTurn = 0, userName = '' }
     }).join('');
 }
 
-export function settingsHtml({ settings, entries = [], currentTurn = 0, userName = '' } = {}) {
+/** Review list for branch-local worldbook overlay proposals. */
+export function renderOverlay(overlay = null) {
+    const proposals = overlay?.proposals || [];
+    const pending = proposals.filter((p) => p.status === 'pending');
+    const resolved = proposals.filter((p) => p.status !== 'pending').slice(-5);
+    const row = (p) => {
+        const turns = p.sourceTurns?.length ? `turn ${p.sourceTurns.join(', ')}` : 'no source turn';
+        const id = escapeHtml(p.id);
+        const actions = p.status === 'pending'
+            ? `<button type="button" class="lpe-dm-btn primary" data-dm-overlay="accept" data-dm-id="${id}">Accept</button>
+               <button type="button" class="lpe-dm-btn danger" data-dm-overlay="reject" data-dm-id="${id}">Reject</button>`
+            : '';
+        return `
+            <div class="lpe-dm-row lpe-dm-proposal" data-dm-proposal="${id}">
+                <div class="lpe-dm-row-head">
+                    <span class="lpe-dm-chip cat">${escapeHtml(p.op)}</span>
+                    <span class="lpe-dm-row-title">${escapeHtml(p.title || p.targetId)}</span>
+                    <span class="lpe-dm-chip state ${escapeHtml(p.status)}">${escapeHtml(p.status)}</span>
+                </div>
+                <div class="lpe-dm-row-meta"><span>${escapeHtml(p.summary)}</span></div>
+                <div class="lpe-dm-row-sub lpe-dm-nums"><span>source: ${escapeHtml(turns)}</span></div>
+                <div class="lpe-dm-row-actions">${actions}</div>
+            </div>`;
+    };
+    const body = [...pending, ...resolved].map(row).join('')
+        || '<div class="lpe-dm-empty">No proposed changes. Proposals from this branch appear here for review.</div>';
+    return `
+        <div class="lpe-dm-overlay-head">
+            <strong>Worldbook overlay</strong>
+            <span class="lpe-dm-count lpe-dm-nums">${pending.length} pending · undo ${Number(overlay?.undoDepth) || 0}</span>
+            <button type="button" class="lpe-dm-btn" data-dm-overlay="undo">Undo last</button>
+            <button type="button" class="lpe-dm-btn" data-dm-overlay="migrate"${overlay?.migratedAt ? ' disabled' : ''}>Migrate legacy entries</button>
+        </div>
+        ${body}`;
+}
+
+export function settingsHtml({ settings, entries = [], currentTurn = 0, userName = '', overlay = null } = {}) {
     const counts = entryCounts(entries);
     const rows = renderEntryRows(entries, { currentTurn, userName });
     return `
@@ -130,6 +166,7 @@ export function settingsHtml({ settings, entries = [], currentTurn = 0, userName
                 </div>
             </div>
 
+            <div id="lpe_dm_overlay" class="lpe-dm-list">${renderOverlay(overlay)}</div>
             <div id="lpe_dm_list" class="lpe-dm-list" aria-live="polite">${rows}</div>
             <div class="lpe-dm-hint">
                 Unmentioned lore fades over LPE turns and resurfaces on keyword, location, or entity matches.
